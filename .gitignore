@@ -1,0 +1,16 @@
+# Rust
+target
+
+# Stellar CLI local state (identities, contract aliases)
+.soroban
+.stellar
+
+# Node
+node_modules
+dist
+*.local
+
+# Local env overrides — .env.example holds the public defaults
+.env
+.env.*
+!.env.example
