@@ -622,6 +622,42 @@ code {
   line-height: 1.6;
 }
 
+/* ----------------------------------------------------------------- notice */
+
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--card);
+}
+
+.notice p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.notice p strong {
+  color: var(--text);
+}
+
+.notice__tag {
+  flex-shrink: 0;
+  margin-top: 1px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: var(--warn);
+  background: rgba(245, 166, 35, 0.14);
+}
+
 /* ----------------------------------------------------------------- banner */
 
 .banner {

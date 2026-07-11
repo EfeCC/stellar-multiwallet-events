@@ -63,8 +63,8 @@ describe('fromSimulationError', () => {
 describe('fromSendFailure', () => {
   it('explains an expired transaction instead of just saying "(ERROR)"', () => {
     const error = fromSendFailure('ERROR', 'txTooLate');
-    expect(error.title).toBe('Signed too late');
-    expect(error.message).toMatch(/expired/i);
+    expect(error.title).toBe('Transaction expired');
+    expect(error.hint).toMatch(/clock/i);
   });
 
   it('reads a rejected signature as a network mismatch, which is what it usually is', () => {

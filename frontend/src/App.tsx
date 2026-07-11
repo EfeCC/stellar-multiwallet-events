@@ -18,6 +18,7 @@ import {
   readContribution,
   readSpendable,
   refund,
+  syncClock,
   withdraw,
 } from './contract';
 import { AppError, fromRpcError } from './errors';
@@ -25,6 +26,28 @@ import { CampaignEvent, subscribe } from './events';
 import { formatXlm, shortenAddress } from './format';
 import { Connection, connect, disconnect, listWallets, restore, sign } from './wallet';
 import { WalletPicker } from './components/WalletPicker';
+
+/**
+ * A skewed clock used to be silently fatal here: transactions were stamped from the browser's
+ * clock and judged by the network's, so a slow machine signed transactions that were already
+ * expired. Writes are built against network time now, so this is informational — but a clock
+ * this wrong will bite the user somewhere else, and they deserve to know.
+ */
+const ClockNotice = ({ skew }: { skew: number }) => {
+  const minutes = Math.round(Math.abs(skew) / 60);
+  const direction = skew > 0 ? 'behind' : 'ahead of';
+
+  return (
+    <div className="notice">
+      <span className="notice__tag">Clock</span>
+      <p>
+        Your computer's clock is about <strong>{minutes} minute{minutes === 1 ? '' : 's'}</strong>{' '}
+        {direction} the Stellar network. This app builds transactions against network time, so
+        it still works — but it is worth fixing in your system settings.
+      </p>
+    </div>
+  );
+};
 
 export const App = () => {
   const [connection, setConnection] = useState<Connection | null>(null);
@@ -42,6 +65,8 @@ export const App = () => {
 
   const [tx, setTx] = useState<TxState>({ phase: 'idle' });
   const [error, setError] = useState<AppError | null>(null);
+  /** Seconds this machine's clock is away from the network's. Usually 0; occasionally not. */
+  const [clockSkew, setClockSkew] = useState(0);
 
   const busy = tx.phase !== 'idle' && tx.phase !== 'success' && tx.phase !== 'failed';
 
@@ -59,6 +84,8 @@ export const App = () => {
     void refreshCampaign();
     void listWallets().then(setWallets).catch(() => setWallets([]));
     void restore().then(setConnection).catch(() => setConnection(null));
+    // Must land before the first write: transactions are built against network time.
+    void syncClock().then(setClockSkew);
   }, [refreshCampaign]);
 
   /** Everything that depends on who is connected. */
@@ -244,6 +271,7 @@ export const App = () => {
       </header>
 
       <main className="main">
+        {Math.abs(clockSkew) > 60 && <ClockNotice skew={clockSkew} />}
         {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
 
         <div className="grid">

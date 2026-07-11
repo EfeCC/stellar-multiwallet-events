@@ -223,9 +223,11 @@ export const fromSendFailure = (status: string, code?: string): AppError => {
     case 'txTooLate':
       return new AppError(
         'NETWORK_ERROR',
-        'Signed too late',
-        'The transaction expired before it reached the network. Transactions are only valid for a few minutes after they are built, and the wallet took longer than that to sign.',
-        { hint: 'Nothing was charged. Try again and approve it in your wallet promptly.' },
+        'Transaction expired',
+        'The transaction reached the network after its validity window had closed.',
+        {
+          hint: "Nothing was charged. If this keeps happening, your computer's clock is probably wrong — the app builds transactions against network time, but a badly skewed clock can still confuse a wallet.",
+        },
       );
 
     case 'txBadAuth':

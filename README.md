@@ -23,14 +23,17 @@ backer can pull their money back. Both rules are enforced by the contract, not b
 
 ### Verifiable transactions
 
-| Call                       | Transaction hash                                                                                                                                                                 |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`contribute` (120 XLM)** | [`000a44cc3468ed443cc07cc2476cc821a94b26ea131f531a3c02a40434a89057`](https://stellar.expert/explorer/testnet/tx/000a44cc3468ed443cc07cc2476cc821a94b26ea131f531a3c02a40434a89057) |
-| `initialize`               | [`eda16b63764e693c9470d948c8fd4796780a3cb9cf7d6c154245f72fa7f58588`](https://stellar.expert/explorer/testnet/tx/eda16b63764e693c9470d948c8fd4796780a3cb9cf7d6c154245f72fa7f58588) |
-| Contract deployment        | [`9598f888a5564534e71c8c5f6733c2090938e329b302d15aee8c71ec540f2fd8`](https://stellar.expert/explorer/testnet/tx/9598f888a5564534e71c8c5f6733c2090938e329b302d15aee8c71ec540f2fd8) |
+| Call                                            | Transaction hash                                                                                                                                                                 |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`contribute` — 10 XLM, signed in Freighter through this app** | [`49a68e5aa507f1794d3fa86f700786f3842084f4f610cc9fffdc56c4c73a6161`](https://stellar.expert/explorer/testnet/tx/49a68e5aa507f1794d3fa86f700786f3842084f4f610cc9fffdc56c4c73a6161) |
+| `contribute` — 120 XLM                          | [`000a44cc3468ed443cc07cc2476cc821a94b26ea131f531a3c02a40434a89057`](https://stellar.expert/explorer/testnet/tx/000a44cc3468ed443cc07cc2476cc821a94b26ea131f531a3c02a40434a89057) |
+| `initialize`                                    | [`eda16b63764e693c9470d948c8fd4796780a3cb9cf7d6c154245f72fa7f58588`](https://stellar.expert/explorer/testnet/tx/eda16b63764e693c9470d948c8fd4796780a3cb9cf7d6c154245f72fa7f58588) |
+| Contract deployment                             | [`9598f888a5564534e71c8c5f6733c2090938e329b302d15aee8c71ec540f2fd8`](https://stellar.expert/explorer/testnet/tx/9598f888a5564534e71c8c5f6733c2090938e329b302d15aee8c71ec540f2fd8) |
 
-The `contribute` transaction moved 120 XLM out of a backer's account into the contract and
-emitted a `contribution` event — the first entry in the app's live feed.
+The first one is the whole app in a single transaction: a wallet connected through
+StellarWalletsKit, a contribution typed into the form, a signature approved in Freighter, and
+10 XLM moved into the contract — which emitted the `contribution` event that pushed the
+progress bar to 135/500 XLM in the screenshot above, with no page reload.
 
 ---
 
@@ -114,6 +117,21 @@ Simulating → Awaiting signature → Submitting → Pending → Confirmed
 ```
 
 Nothing is submitted until the network has simulated the call *and* the user has signed it.
+When the network refuses a submission it hands back a result code — `txTooLate`, `txBadAuth`,
+`txInsufficientFee` — and the app shows what that code means, rather than the bare word
+`ERROR`.
+
+### Transactions are built against network time, not yours
+
+A transaction's validity window is *written* from the browser's clock and *judged* by the
+network's. A machine whose clock runs a few minutes slow therefore signs transactions that the
+network considers already expired, and gets `txTooLate` no matter how fast the user approves.
+Consumer clocks drift by minutes and nobody notices, because nothing else they use cares.
+
+The app reads the last closed ledger's timestamp, measures the offset once, and stamps its time
+bounds with network time. (Not from the HTTP `Date` header — `Date` is not CORS-safelisted, so
+a browser cannot read it, and an app that tries carries on with a zero offset and the bug
+intact.) If your clock is off by more than a minute, the app tells you.
 
 ---
 
@@ -208,5 +226,10 @@ frontend/src/App.tsx              state, events → refresh, error surfacing
 
 ## Stack
 
-Soroban SDK 26 · Stellar CLI 27 · `@stellar/stellar-sdk` 13 ·
+Soroban SDK 26 · Stellar CLI 27 · `@stellar/stellar-sdk` 16 ·
 `@creit.tech/stellar-wallets-kit` 1.9 · React 18 · TypeScript · Vite 6
+
+The SDK has to be current with the network's protocol. Testnet runs protocol 27, whose
+transaction metadata an older SDK cannot even parse — it throws `Bad union switch: 4` while
+reading back a transaction that in fact *succeeded*, and the app reports a network failure for
+a contribution that went through.

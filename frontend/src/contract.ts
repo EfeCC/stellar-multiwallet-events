@@ -31,6 +31,52 @@ import { AppError, fromRpcError, fromSendFailure, fromSimulationError } from './
 
 export const server = new rpc.Server(RPC_URL);
 
+/** How long a built transaction stays valid — enough time to unlock a wallet and read it. */
+const TX_VALIDITY_SECONDS = 300;
+
+/**
+ * Network time minus this machine's time, in seconds.
+ *
+ * A transaction's time bounds are *written* from the browser's clock but *checked* against
+ * the network's. So a machine whose clock runs slow signs transactions the network considers
+ * already expired, and gets `txTooLate` no matter how fast the user hits approve. Consumer
+ * clocks drift by minutes and nobody notices, because nothing else they use cares.
+ *
+ * Measuring the offset once and building against network time makes the app immune to it.
+ */
+let clockOffset = 0;
+
+export const getClockOffset = (): number => clockOffset;
+
+const networkNow = (): number => Math.floor(Date.now() / 1000) + clockOffset;
+
+/**
+ * Reads the network's clock off the last closed ledger and records how far this machine is
+ * from it. Returns the offset in seconds.
+ *
+ * The obvious source — the HTTP `Date` header — is not one: `Date` is not a CORS-safelisted
+ * response header, so a browser hands us `null` for it and we would silently carry on with a
+ * zero offset, which is exactly the bug we are here to fix. The ledger close time comes back
+ * in the JSON body, where we can actually read it.
+ *
+ * A failure here is not fatal: the offset stays where it was, and we are no worse off than an
+ * app that never checked.
+ */
+export const syncClock = async (): Promise<number> => {
+  try {
+    const { closeTime } = await server.getLatestLedger();
+    const networkSeconds = Number(closeTime);
+    if (!Number.isFinite(networkSeconds) || networkSeconds <= 0) return clockOffset;
+
+    // `closeTime` is a few seconds stale by definition, which only makes the window we build
+    // slightly more conservative. Against a 300s validity that is noise.
+    clockOffset = networkSeconds - Math.floor(Date.now() / 1000);
+  } catch {
+    // Offline, or the RPC is down. The writes below will fail loudly on their own.
+  }
+  return clockOffset;
+};
+
 const contract = new Contract(CONTRACT_ID);
 
 /**
@@ -233,15 +279,14 @@ const invoke = async (
     throw fromRpcError(e);
   }
 
+  // `setTimeout` would anchor the deadline to this machine's clock, which is exactly the
+  // thing we cannot trust. Anchor it to the network's instead.
   const tx = new TransactionBuilder(source, {
     fee: BASE_FEE,
     networkPassphrase: NETWORK_PASSPHRASE,
+    timebounds: { minTime: 0, maxTime: networkNow() + TX_VALIDITY_SECONDS },
   })
     .addOperation(operation)
-    // The clock starts here, but the user still has to unlock their wallet and read the
-    // prompt. Three minutes is easy to blow through on a first connect, and the reward for
-    // doing so is a `txTooLate` the moment they finally hit approve.
-    .setTimeout(300)
     .build();
 
   let sim: rpc.Api.SimulateTransactionResponse;
