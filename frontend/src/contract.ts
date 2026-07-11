@@ -1,0 +1,317 @@
+/**
+ * Reading from and writing to the crowdfund contract.
+ *
+ * Reads are simulated against a throwaway account and never leave the browser. Writes go
+ * through the full Soroban round trip — build, simulate, sign in the wallet, submit, then
+ * poll until the ledger closes — and report every step back to the UI through `onPhase`.
+ */
+
+import {
+  Account,
+  Address,
+  BASE_FEE,
+  Contract,
+  contract as sdkContract,
+  nativeToScVal,
+  rpc,
+  scValToNative,
+  TransactionBuilder,
+  xdr,
+} from '@stellar/stellar-sdk';
+
+import {
+  BASE_RESERVE_XLM,
+  CONTRACT_ID,
+  HORIZON_URL,
+  NETWORK_PASSPHRASE,
+  RPC_URL,
+  STROOPS_PER_XLM,
+} from './config';
+import { AppError, fromRpcError, fromSimulationError } from './errors';
+
+export const server = new rpc.Server(RPC_URL);
+
+const contract = new Contract(CONTRACT_ID);
+
+/**
+ * Reads are simulated, never submitted, so their source account only has to be a valid
+ * address — it never has to exist or hold anything. The SDK ships exactly such an address:
+ * an all-zero key nobody can hold the secret to.
+ */
+const READ_ONLY_ACCOUNT = sdkContract.NULL_ACCOUNT;
+
+export interface CampaignState {
+  owner: string;
+  token: string;
+  title: string;
+  goal: bigint;
+  deadline: number;
+  totalRaised: bigint;
+  contributorCount: number;
+  goalReached: boolean;
+  ended: boolean;
+  withdrawn: boolean;
+}
+
+/** Where a write currently is. The UI renders one line per phase. */
+export type TxPhase =
+  | 'idle'
+  | 'simulating'
+  | 'signing'
+  | 'submitting'
+  | 'pending'
+  | 'success'
+  | 'failed';
+
+export interface TxState {
+  phase: TxPhase;
+  hash?: string;
+  error?: AppError;
+  /** Which step we died on, so a failure can be shown in place rather than at the end. */
+  failedAt?: TxPhase;
+}
+
+type OnPhase = (state: TxState) => void;
+
+// ---------------------------------------------------------------------------- reads
+
+const simulateRead = async (method: string, ...args: xdr.ScVal[]): Promise<unknown> => {
+  const source = new Account(READ_ONLY_ACCOUNT, '0');
+  const tx = new TransactionBuilder(source, {
+    fee: BASE_FEE,
+    networkPassphrase: NETWORK_PASSPHRASE,
+  })
+    .addOperation(contract.call(method, ...args))
+    .setTimeout(30)
+    .build();
+
+  let sim: rpc.Api.SimulateTransactionResponse;
+  try {
+    sim = await server.simulateTransaction(tx);
+  } catch (e) {
+    throw fromRpcError(e);
+  }
+
+  if (rpc.Api.isSimulationError(sim)) throw fromSimulationError(sim.error);
+  if (!sim.result?.retval) {
+    throw new AppError('NETWORK_ERROR', 'Empty response', `${method} returned no value.`);
+  }
+  return scValToNative(sim.result.retval);
+};
+
+export const readCampaign = async (): Promise<CampaignState> => {
+  const raw = (await simulateRead('get_state')) as Record<string, unknown>;
+  return {
+    owner: String(raw.owner),
+    token: String(raw.token),
+    title: String(raw.title),
+    goal: BigInt(raw.goal as bigint),
+    deadline: Number(raw.deadline),
+    totalRaised: BigInt(raw.total_raised as bigint),
+    contributorCount: Number(raw.contributor_count),
+    goalReached: Boolean(raw.goal_reached),
+    ended: Boolean(raw.ended),
+    withdrawn: Boolean(raw.withdrawn),
+  };
+};
+
+export const readContribution = async (address: string): Promise<bigint> => {
+  const raw = await simulateRead('get_contribution', new Address(address).toScVal());
+  return BigInt(raw as bigint);
+};
+
+// ------------------------------------------------------------------- balance check
+
+export interface Spendable {
+  /** Total native XLM the account holds, in stroops. */
+  balance: bigint;
+  /** What is left after the account's minimum reserve — the most it can actually send. */
+  spendable: bigint;
+}
+
+/**
+ * Reads the contributor's XLM balance from Horizon and subtracts the reserve Stellar locks
+ * in every account. Doing this before we build anything means an over-large contribution is
+ * caught with a clear message instead of a failed simulation the user has to decode.
+ */
+export const readSpendable = async (address: string): Promise<Spendable> => {
+  let res: Response;
+  try {
+    res = await fetch(`${HORIZON_URL}/accounts/${address}`);
+  } catch (e) {
+    throw fromRpcError(e);
+  }
+
+  if (res.status === 404) {
+    throw new AppError(
+      'ACCOUNT_NOT_FUNDED',
+      'Account not funded',
+      'This account does not exist on testnet yet, so it cannot send anything.',
+      {
+        hint: 'Fund it with Friendbot, then reconnect.',
+        action: {
+          label: 'Fund with Friendbot',
+          href: `https://friendbot.stellar.org/?addr=${address}`,
+        },
+      },
+    );
+  }
+  if (!res.ok) throw fromRpcError(new Error(`Horizon returned ${res.status}`));
+
+  const account = (await res.json()) as {
+    balances: { asset_type: string; balance: string }[];
+    subentry_count: number;
+    num_sponsoring?: number;
+    num_sponsored?: number;
+  };
+
+  const native = account.balances.find((b) => b.asset_type === 'native');
+  const balance = native ? xlmStringToStroops(native.balance) : 0n;
+
+  const entries =
+    2 + account.subentry_count + (account.num_sponsoring ?? 0) - (account.num_sponsored ?? 0);
+  const reserve = BigInt(Math.max(entries, 2)) * BigInt(BASE_RESERVE_XLM * Number(STROOPS_PER_XLM));
+
+  const spendable = balance - reserve;
+  return { balance, spendable: spendable > 0n ? spendable : 0n };
+};
+
+/** Horizon reports balances as `"9999.9999900"`. */
+const xlmStringToStroops = (value: string): bigint => {
+  const [whole, fraction = ''] = value.split('.');
+  return BigInt(whole) * STROOPS_PER_XLM + BigInt(fraction.padEnd(7, '0').slice(0, 7));
+};
+
+// --------------------------------------------------------------------------- writes
+
+export interface Signer {
+  address: string;
+  sign: (xdr: string) => Promise<string>;
+}
+
+/** Contribute `amount` stroops of XLM to the campaign. */
+export const contribute = async (
+  signer: Signer,
+  amount: bigint,
+  onPhase: OnPhase,
+): Promise<string> =>
+  invoke(
+    signer,
+    onPhase,
+    contract.call(
+      'contribute',
+      new Address(signer.address).toScVal(),
+      nativeToScVal(amount, { type: 'i128' }),
+    ),
+  );
+
+/** Pull back this contributor's money from a campaign that missed its goal. */
+export const refund = async (signer: Signer, onPhase: OnPhase): Promise<string> =>
+  invoke(signer, onPhase, contract.call('refund', new Address(signer.address).toScVal()));
+
+/** Owner claims the pot of a campaign that met its goal. */
+export const withdraw = async (signer: Signer, onPhase: OnPhase): Promise<string> =>
+  invoke(signer, onPhase, contract.call('withdraw'));
+
+/**
+ * The write path, shared by every state-changing call.
+ *
+ * Nothing is submitted until the network has simulated the call and the user has signed it,
+ * so the two ways to lose money — a doomed transaction and an unwanted one — are both closed.
+ */
+const invoke = async (
+  signer: Signer,
+  onPhase: OnPhase,
+  operation: xdr.Operation,
+): Promise<string> => {
+  onPhase({ phase: 'simulating' });
+
+  let source: Account;
+  try {
+    source = await server.getAccount(signer.address);
+  } catch (e) {
+    throw fromRpcError(e);
+  }
+
+  const tx = new TransactionBuilder(source, {
+    fee: BASE_FEE,
+    networkPassphrase: NETWORK_PASSPHRASE,
+  })
+    .addOperation(operation)
+    .setTimeout(180)
+    .build();
+
+  let sim: rpc.Api.SimulateTransactionResponse;
+  try {
+    sim = await server.simulateTransaction(tx);
+  } catch (e) {
+    throw fromRpcError(e);
+  }
+  if (rpc.Api.isSimulationError(sim)) throw fromSimulationError(sim.error);
+
+  // Simulation tells us the resource fees and footprint; `assembleTransaction` folds them in.
+  const prepared = rpc.assembleTransaction(tx, sim).build();
+
+  onPhase({ phase: 'signing' });
+  const signedXdr = await signer.sign(prepared.toXDR());
+  const signed = TransactionBuilder.fromXDR(signedXdr, NETWORK_PASSPHRASE);
+
+  onPhase({ phase: 'submitting' });
+  let sent: rpc.Api.SendTransactionResponse;
+  try {
+    sent = await server.sendTransaction(signed);
+  } catch (e) {
+    throw fromRpcError(e);
+  }
+
+  if (sent.status === 'ERROR' || sent.status === 'TRY_AGAIN_LATER') {
+    throw new AppError(
+      'NETWORK_ERROR',
+      'Transaction rejected',
+      `The network refused the transaction (${sent.status}).`,
+      { hint: 'Nothing was charged. Wait a moment and try again.', cause: sent.errorResult },
+    );
+  }
+
+  onPhase({ phase: 'pending', hash: sent.hash });
+  await confirm(sent.hash);
+  onPhase({ phase: 'success', hash: sent.hash });
+  return sent.hash;
+};
+
+/** Polls until the transaction lands in a closed ledger, or we give up waiting. */
+const confirm = async (hash: string, timeoutMs = 45_000): Promise<void> => {
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    await sleep(1_000);
+
+    let result: rpc.Api.GetTransactionResponse;
+    try {
+      result = await server.getTransaction(hash);
+    } catch (e) {
+      throw fromRpcError(e);
+    }
+
+    if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) return;
+
+    if (result.status === rpc.Api.GetTransactionStatus.FAILED) {
+      throw new AppError(
+        'CONTRACT_ERROR',
+        'Transaction failed',
+        'The transaction was included in a ledger but the contract call failed.',
+        { hint: 'Open it in the explorer for the on-chain reason.', cause: result },
+      );
+    }
+    // NOT_FOUND simply means the ledger has not closed yet — keep waiting.
+  }
+
+  throw new AppError(
+    'NETWORK_ERROR',
+    'Still pending',
+    'The transaction was submitted but has not been confirmed yet.',
+    { hint: 'It may still succeed — check the explorer link below.' },
+  );
+};
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
