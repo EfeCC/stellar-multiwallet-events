@@ -341,38 +341,68 @@ const resultCode = (errorResult?: xdr.TransactionResult): string | undefined => 
   }
 };
 
+/** What the ledger says about a submitted transaction. */
+type Settled = 'success' | 'failed' | 'pending';
+
+const rpcVerdict = async (hash: string): Promise<Settled> => {
+  const result = await server.getTransaction(hash);
+  if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) return 'success';
+  if (result.status === rpc.Api.GetTransactionStatus.FAILED) return 'failed';
+  return 'pending'; // NOT_FOUND: the ledger has not closed yet.
+};
+
+/**
+ * Horizon's verdict on the same transaction, used when the RPC read itself breaks.
+ *
+ * This matters more than it looks. A failure to *read* the answer says nothing about whether
+ * the transaction succeeded — but if we treat it as one, the app tells a user their
+ * contribution failed while their money sits in the contract. Anything that could produce
+ * that lie has to be dug out, so we get a second opinion before ever calling a transaction
+ * failed.
+ */
+const horizonVerdict = async (hash: string): Promise<Settled> => {
+  const res = await fetch(`${HORIZON_URL}/transactions/${hash}`);
+  if (!res.ok) return 'pending'; // 404 while it is still being included.
+  const tx = (await res.json()) as { successful?: boolean };
+  return tx.successful ? 'success' : 'failed';
+};
+
 /** Polls until the transaction lands in a closed ledger, or we give up waiting. */
-const confirm = async (hash: string, timeoutMs = 45_000): Promise<void> => {
+const confirm = async (hash: string, timeoutMs = 60_000): Promise<void> => {
   const deadline = Date.now() + timeoutMs;
 
   while (Date.now() < deadline) {
-    await sleep(1_000);
+    await sleep(1_500);
 
-    let result: rpc.Api.GetTransactionResponse;
+    let verdict: Settled = 'pending';
     try {
-      result = await server.getTransaction(hash);
-    } catch (e) {
-      throw fromRpcError(e);
+      verdict = await rpcVerdict(hash);
+    } catch {
+      // The read broke, not necessarily the transaction. Ask Horizon instead of assuming.
+      try {
+        verdict = await horizonVerdict(hash);
+      } catch {
+        // Both are unreachable this tick. Say nothing and try again.
+      }
     }
 
-    if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) return;
+    if (verdict === 'success') return;
 
-    if (result.status === rpc.Api.GetTransactionStatus.FAILED) {
+    if (verdict === 'failed') {
       throw new AppError(
         'CONTRACT_ERROR',
         'Transaction failed',
-        'The transaction was included in a ledger but the contract call failed.',
-        { hint: 'Open it in the explorer for the on-chain reason.', cause: result },
+        'The transaction was included in a ledger, but the contract call itself failed.',
+        { hint: 'Open it in the explorer for the on-chain reason.' },
       );
     }
-    // NOT_FOUND simply means the ledger has not closed yet — keep waiting.
   }
 
   throw new AppError(
     'NETWORK_ERROR',
-    'Still pending',
-    'The transaction was submitted but has not been confirmed yet.',
-    { hint: 'It may still succeed — check the explorer link below.' },
+    'Not confirmed yet',
+    'The transaction was submitted but the network has not confirmed it within a minute.',
+    { hint: 'It may still land — open the explorer link below to see where it got to.' },
   );
 };
 
