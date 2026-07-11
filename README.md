@@ -23,17 +23,18 @@ backer can pull their money back. Both rules are enforced by the contract, not b
 
 ### Verifiable transactions
 
-| Call                                            | Transaction hash                                                                                                                                                                 |
-| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`contribute` — 10 XLM, signed in Freighter through this app** | [`49a68e5aa507f1794d3fa86f700786f3842084f4f610cc9fffdc56c4c73a6161`](https://stellar.expert/explorer/testnet/tx/49a68e5aa507f1794d3fa86f700786f3842084f4f610cc9fffdc56c4c73a6161) |
-| `contribute` — 120 XLM                          | [`000a44cc3468ed443cc07cc2476cc821a94b26ea131f531a3c02a40434a89057`](https://stellar.expert/explorer/testnet/tx/000a44cc3468ed443cc07cc2476cc821a94b26ea131f531a3c02a40434a89057) |
-| `initialize`                                    | [`eda16b63764e693c9470d948c8fd4796780a3cb9cf7d6c154245f72fa7f58588`](https://stellar.expert/explorer/testnet/tx/eda16b63764e693c9470d948c8fd4796780a3cb9cf7d6c154245f72fa7f58588) |
-| Contract deployment                             | [`9598f888a5564534e71c8c5f6733c2090938e329b302d15aee8c71ec540f2fd8`](https://stellar.expert/explorer/testnet/tx/9598f888a5564534e71c8c5f6733c2090938e329b302d15aee8c71ec540f2fd8) |
+| Call                                                            | Transaction hash                                                                                                                                                                 |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`contribute` — 50 XLM, signed in Freighter through this app** | [`8102927b3bb87fa8cc123a3706f3497a5068e0a59366cd901e1cfabe3837500f`](https://stellar.expert/explorer/testnet/tx/8102927b3bb87fa8cc123a3706f3497a5068e0a59366cd901e1cfabe3837500f) |
+| `contribute` — 10 XLM, from a wallet                            | [`49a68e5aa507f1794d3fa86f700786f3842084f4f610cc9fffdc56c4c73a6161`](https://stellar.expert/explorer/testnet/tx/49a68e5aa507f1794d3fa86f700786f3842084f4f610cc9fffdc56c4c73a6161) |
+| `contribute` — 120 XLM, from the CLI                            | [`000a44cc3468ed443cc07cc2476cc821a94b26ea131f531a3c02a40434a89057`](https://stellar.expert/explorer/testnet/tx/000a44cc3468ed443cc07cc2476cc821a94b26ea131f531a3c02a40434a89057) |
+| `initialize`                                                    | [`eda16b63764e693c9470d948c8fd4796780a3cb9cf7d6c154245f72fa7f58588`](https://stellar.expert/explorer/testnet/tx/eda16b63764e693c9470d948c8fd4796780a3cb9cf7d6c154245f72fa7f58588) |
+| Contract deployment                                             | [`9598f888a5564534e71c8c5f6733c2090938e329b302d15aee8c71ec540f2fd8`](https://stellar.expert/explorer/testnet/tx/9598f888a5564534e71c8c5f6733c2090938e329b302d15aee8c71ec540f2fd8) |
 
 The first one is the whole app in a single transaction: a wallet connected through
-StellarWalletsKit, a contribution typed into the form, a signature approved in Freighter, and
-10 XLM moved into the contract — which emitted the `contribution` event that pushed the
-progress bar to 135/500 XLM in the screenshot above, with no page reload.
+StellarWalletsKit, an amount typed into the form, a signature approved in Freighter, and 50 XLM
+moved into the contract — which emitted the `contribution` event that moved the progress bar to
+245/500 XLM, with no page reload.
 
 ---
 
