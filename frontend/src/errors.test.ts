@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { fromSimulationError, fromWalletError, isUserRejection } from './errors';
+import { fromSendFailure, fromSimulationError, fromWalletError, isUserRejection } from './errors';
 
 /**
  * These are not invented strings. Both were captured verbatim from
@@ -57,6 +57,37 @@ describe('fromSimulationError', () => {
     const error = fromSimulationError('HostError: Error(Contract, #99)');
     expect(error.kind).toBe('CONTRACT_ERROR');
     expect(error.title).toBe('Simulation failed');
+  });
+});
+
+describe('fromSendFailure', () => {
+  it('explains an expired transaction instead of just saying "(ERROR)"', () => {
+    const error = fromSendFailure('ERROR', 'txTooLate');
+    expect(error.title).toBe('Signed too late');
+    expect(error.message).toMatch(/expired/i);
+  });
+
+  it('reads a rejected signature as a network mismatch, which is what it usually is', () => {
+    const error = fromSendFailure('ERROR', 'txBadAuth');
+    expect(error.kind).toBe('WRONG_NETWORK');
+    expect(error.hint).toMatch(/testnet/i);
+  });
+
+  it('sends an unfunded account to Friendbot', () => {
+    const error = fromSendFailure('ERROR', 'txNoAccount');
+    expect(error.kind).toBe('ACCOUNT_NOT_FUNDED');
+    expect(error.action?.href).toContain('friendbot');
+  });
+
+  it('names the unrecognised code rather than swallowing it', () => {
+    const error = fromSendFailure('ERROR', 'txSorobanInvalid');
+    expect(error.kind).toBe('NETWORK_ERROR');
+    expect(error.message).toContain('txSorobanInvalid');
+  });
+
+  it('falls back to the raw status when there is no result to decode', () => {
+    const error = fromSendFailure('TRY_AGAIN_LATER');
+    expect(error.message).toContain('TRY_AGAIN_LATER');
   });
 });
 

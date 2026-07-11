@@ -27,7 +27,7 @@ import {
   RPC_URL,
   STROOPS_PER_XLM,
 } from './config';
-import { AppError, fromRpcError, fromSimulationError } from './errors';
+import { AppError, fromRpcError, fromSendFailure, fromSimulationError } from './errors';
 
 export const server = new rpc.Server(RPC_URL);
 
@@ -238,7 +238,10 @@ const invoke = async (
     networkPassphrase: NETWORK_PASSPHRASE,
   })
     .addOperation(operation)
-    .setTimeout(180)
+    // The clock starts here, but the user still has to unlock their wallet and read the
+    // prompt. Three minutes is easy to blow through on a first connect, and the reward for
+    // doing so is a `txTooLate` the moment they finally hit approve.
+    .setTimeout(300)
     .build();
 
   let sim: rpc.Api.SimulateTransactionResponse;
@@ -265,18 +268,32 @@ const invoke = async (
   }
 
   if (sent.status === 'ERROR' || sent.status === 'TRY_AGAIN_LATER') {
-    throw new AppError(
-      'NETWORK_ERROR',
-      'Transaction rejected',
-      `The network refused the transaction (${sent.status}).`,
-      { hint: 'Nothing was charged. Wait a moment and try again.', cause: sent.errorResult },
-    );
+    const code = resultCode(sent.errorResult);
+    // The raw XDR is the only thing that can settle an argument about why the network said
+    // no, so keep it reachable in the console even though the UI shows the decoded reason.
+    console.error('sendTransaction failed', {
+      status: sent.status,
+      code,
+      hash: sent.hash,
+      errorResultXdr: sent.errorResult?.toXDR('base64'),
+    });
+    throw fromSendFailure(sent.status, code);
   }
 
   onPhase({ phase: 'pending', hash: sent.hash });
   await confirm(sent.hash);
   onPhase({ phase: 'success', hash: sent.hash });
   return sent.hash;
+};
+
+/** Pulls the `txTooLate` / `txBadAuth` / … code out of a rejected transaction's result. */
+const resultCode = (errorResult?: xdr.TransactionResult): string | undefined => {
+  try {
+    return errorResult?.result().switch().name;
+  } catch {
+    // An undecodable result still has to produce a usable error, so let the status stand in.
+    return undefined;
+  }
 };
 
 /** Polls until the transaction lands in a closed ledger, or we give up waiting. */

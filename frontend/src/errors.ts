@@ -210,6 +210,78 @@ export const fromSimulationError = (raw: string): AppError => {
   );
 };
 
+/**
+ * The network refusing a *submitted* transaction is a different failure from the network
+ * refusing to *simulate* one: it comes back as a `TransactionResult` carrying a result code
+ * like `txTooLate` or `txBadAuth`. Surfacing that code is the whole point — without it the
+ * user is told only that "the network refused the transaction", which helps nobody.
+ *
+ * `code` is the decoded result code; the caller pulls it off the XDR.
+ */
+export const fromSendFailure = (status: string, code?: string): AppError => {
+  switch (code) {
+    case 'txTooLate':
+      return new AppError(
+        'NETWORK_ERROR',
+        'Signed too late',
+        'The transaction expired before it reached the network. Transactions are only valid for a few minutes after they are built, and the wallet took longer than that to sign.',
+        { hint: 'Nothing was charged. Try again and approve it in your wallet promptly.' },
+      );
+
+    case 'txBadAuth':
+    case 'txBadAuthExtra':
+      return new AppError(
+        'WRONG_NETWORK',
+        'Signature rejected',
+        'The network refused the signature on this transaction. This almost always means the wallet signed for a different Stellar network than the one this app submits to.',
+        { hint: 'Check that your wallet is set to Testnet, then reconnect and try again.' },
+      );
+
+    case 'txInsufficientBalance':
+      return new AppError(
+        'INSUFFICIENT_BALANCE',
+        'Not enough XLM',
+        'Your account cannot cover this contribution plus the network fee and its minimum reserve.',
+        { hint: 'Lower the amount, or top your testnet account up with Friendbot.' },
+      );
+
+    case 'txInsufficientFee':
+      return new AppError(
+        'NETWORK_ERROR',
+        'Fee too low',
+        'The network is busy and rejected the fee this transaction offered.',
+        { hint: 'Nothing was charged. Try again in a moment.' },
+      );
+
+    case 'txNoAccount':
+      return new AppError(
+        'ACCOUNT_NOT_FUNDED',
+        'Account not funded',
+        'This account does not exist on testnet yet, so it cannot send transactions.',
+        {
+          hint: 'Fund it with Friendbot, then try again.',
+          action: { label: 'Open Friendbot', href: 'https://friendbot.stellar.org' },
+        },
+      );
+
+    case 'txBadSeq':
+      return new AppError(
+        'NETWORK_ERROR',
+        'Out of sequence',
+        'Another transaction from this account landed first, so this one carried a stale sequence number.',
+        { hint: 'Nothing was charged. Try again.' },
+      );
+
+    default:
+      return new AppError(
+        'NETWORK_ERROR',
+        'Transaction rejected',
+        `The network refused the transaction (${code ?? status}).`,
+        { hint: 'Nothing was charged.' },
+      );
+  }
+};
+
 /** Classifies anything thrown while talking to the RPC. */
 export const fromRpcError = (e: unknown): AppError => {
   if (e instanceof AppError) return e;
